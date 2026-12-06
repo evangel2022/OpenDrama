@@ -1,0 +1,9 @@
+target/
+.git/
+.gitignore
+.github/
+# 测试与压测产物不进入构建上下文
+bench/results/
+*.log
+.env
+.env.*

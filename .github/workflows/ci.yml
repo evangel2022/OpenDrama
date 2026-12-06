@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  # 编译期 SQL 校验（sqlx::query!）需要数据库；使用 GitHub Actions 提供的临时服务。
+  DATABASE_URL: postgres://opendrama:opendrama_ci_password@localhost:5432/opendrama
+  SQLX_OFFLINE: "false"
+  RUSTFLAGS: -D warnings
+
+jobs:
+  quality:
+    name: fmt / clippy / test
+    runs-on: ubuntu-24.04
+
+    services:
+      postgres:
+        image: postgres:18.1
+        env:
+          POSTGRES_USER: opendrama
+          POSTGRES_PASSWORD: opendrama_ci_password
+          POSTGRES_DB: opendrama
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U opendrama -d opendrama"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Wait for PostgreSQL
+        run: |
+          for i in $(seq 1 30); do
+            if pg_isready -h localhost -p 5432 -U opendrama; then
+              echo "postgres is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "postgres did not become ready in time" >&2
+          exit 1
+
+      # sqlx::query! 在编译期连库校验 SQL，要求 schema 已经存在。
+      # 必须先按版本顺序应用迁移，否则编译阶段就会失败。
+      - name: Apply migrations (required for sqlx compile-time checks)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          for f in $(ls migrations/*.sql | sort); do
+            echo "applying $f"
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"
+          done
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # 集成测试会连接上面的真实 PostgreSQL 并执行迁移。
+      # 不使用 --no-run 或条件跳过，保证 CI 不会因缺少数据库而虚假通过。
+      - name: Test
+        run: cargo test --workspace

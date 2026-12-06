@@ -1,0 +1,36 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# .NET（bench/loadgen 压测工具的构建产物）
+/bin/
+/obj/
+**/bin/
+**/obj/
+
+# Node (reserved for future frontend)
+node_modules/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Media files (never commit content assets)
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.m3u8
+*.ts
+*.m4s
+*.webm
+
+# Local storage / runtime artifacts
+/storage/
+/data/
+*.log
+
+# Test and benchmark artifacts
+/bench/results/
+*.tmp

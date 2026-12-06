@@ -1,0 +1,68 @@
+# OpenDrama Engine — 本地依赖编排
+#
+# 使用方式：
+#   cp .env.example .env    # 修改密码
+#   docker compose up -d --build
+#   curl http://127.0.0.1:8080/healthz
+
+name: opendrama
+
+services:
+  postgres:
+    image: postgres:18.6
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-opendrama}
+      POSTGRES_USER: ${POSTGRES_USER:-opendrama}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    volumes:
+      # PostgreSQL 18+ 官方镜像建议挂载父目录，数据位于其下的子目录中，
+      # 便于将来使用 pg_upgrade --link。
+      - pgdata:/var/lib/postgresql
+    networks:
+      - internal
+    # 数据库默认不对外暴露端口；需要本地调试时再启用下面的映射。
+    # ports:
+    #   - "127.0.0.1:5432:5432"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-opendrama} -d ${POSTGRES_DB:-opendrama}",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-opendrama}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-opendrama}
+      PORT: 8080
+      RUST_LOG: ${RUST_LOG:-info,tower_http=info}
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    # API 本身不负责视频字节转发，因此不需要额外的存储挂载。
+
+volumes:
+  pgdata:
+    driver: local
+
+networks:
+  internal:
+    driver: bridge

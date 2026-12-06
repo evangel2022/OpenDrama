@@ -1,0 +1,5 @@
+# Workspace-wide clippy configuration
+# https://doc.rust-lang.org/clippy/configuration.html
+
+# Keep the default lint set; CI runs with `-D warnings`.
+# Add lints here only when justified by a concrete problem.
