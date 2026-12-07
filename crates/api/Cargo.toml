@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 opendrama-domain = { path = "../domain" }
+opendrama-media = { path = "../media" }
 axum = { workspace = true }
 tokio = { workspace = true }
 sqlx = { workspace = true }

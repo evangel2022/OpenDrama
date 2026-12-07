@@ -7,10 +7,15 @@ pub mod content;
 pub mod media;
 pub mod pagination;
 pub mod storage;
+pub mod task;
 
 pub use content::{Category, Drama, DramaDetail, DramaStatus, Episode, EpisodeMediaStatus, Tag};
 pub use media::{normalize_filename, FileNameError, MediaAsset, UploadStatus, MAX_FILENAME_CHARS};
 pub use pagination::{Page, PageQuery, PaginationError};
 pub use storage::{
     ObjectKey, ObjectKeyError, ObjectMetadata, ObjectStore, StorageBackend, StorageError,
+};
+pub use task::{
+    ArtifactKind, ArtifactOrigin, MediaArtifact, MediaProcessingStatus, MediaTask, MediaTaskStatus,
+    TaskFailure, TaskTransitionError,
 };

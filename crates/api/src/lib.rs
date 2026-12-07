@@ -27,6 +27,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/tags", get(routes::content::list_tags))
         .merge(routes::upload::router())
+        .merge(routes::media::router())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

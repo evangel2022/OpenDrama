@@ -1,0 +1,72 @@
+# OpenDrama Engine — Worker 镜像
+#
+# 独立媒体处理进程。与 API 分离：
+# - 不暴露任何端口
+# - 以非 root 用户运行
+# - 仅挂载必要的持久化数据卷
+# - 临时工作目录在运行时使用 tmpfs
+#
+# 注意：本镜像**不包含 FFmpeg**。真实转码（T-04）仍 BLOCKED，
+# 因为需要可验证的 LGPL FFmpeg 构建。Worker 在未配置真实处理器时会拒绝启动，
+# 而不是用 Mock 冒充转码。
+
+# ---- 构建阶段 ----
+FROM rust:1.90-slim-bookworm AS builder
+
+WORKDIR /build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        pkg-config libssl-dev ca-certificates \
+        postgresql-15 postgresql-client-15 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/domain/Cargo.toml crates/domain/Cargo.toml
+COPY crates/media/Cargo.toml crates/media/Cargo.toml
+COPY crates/api/Cargo.toml crates/api/Cargo.toml
+COPY crates/domain/src crates/domain/src
+COPY crates/media/src crates/media/src
+COPY crates/api/src crates/api/src
+COPY crates/media/tests crates/media/tests
+COPY crates/api/tests crates/api/tests
+COPY migrations migrations
+
+# sqlx 编译期校验需要真实 schema：启动临时库 -> 应用迁移 -> 编译 -> 停库。
+RUN set -eu; \
+    PGBIN="$(ls -d /usr/lib/postgresql/*/bin | head -n1)"; \
+    mkdir -p /tmp/pgdata /tmp/pgsock; \
+    chown -R postgres:postgres /tmp/pgdata /tmp/pgsock; \
+    su postgres -c "$PGBIN/initdb -D /tmp/pgdata -U opendrama --auth=trust" >/dev/null; \
+    su postgres -c "$PGBIN/pg_ctl -D /tmp/pgdata -o '-k /tmp/pgsock -c listen_addresses=127.0.0.1' -w start" >/dev/null; \
+    "$PGBIN/createdb" -h 127.0.0.1 -U opendrama opendrama; \
+    for f in migrations/*.sql; do \
+        "$PGBIN/psql" -h 127.0.0.1 -U opendrama -d opendrama -v ON_ERROR_STOP=1 -q -f "$f"; \
+    done; \
+    export DATABASE_URL=postgres://opendrama@127.0.0.1:5432/opendrama; \
+    cargo build --release -p opendrama-media --bin opendrama-worker; \
+    su postgres -c "$PGBIN/pg_ctl -D /tmp/pgdata -m immediate stop" >/dev/null
+
+# ---- 运行阶段 ----
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin opendrama \
+    && mkdir -p /app/data /tmp/opendrama-worker \
+    && chown -R 10001:10001 /app/data /tmp/opendrama-worker
+
+WORKDIR /app
+
+COPY --from=builder /build/target/release/opendrama-worker /usr/local/bin/opendrama-worker
+
+USER 10001
+
+# 注意：不声明 EXPOSE —— Worker 不监听任何端口。
+
+ENV RUST_LOG=info \
+    WORKER_ARTIFACT_ROOT=/app/data \
+    WORKER_WORK_ROOT=/tmp/opendrama-worker
+
+ENTRYPOINT ["/usr/local/bin/opendrama-worker"]

@@ -72,6 +72,56 @@ services:
       start_period: 15s
     # API 不负责视频字节转发；对象由存储卷或 S3 提供，后续由 CDN/反向代理直出。
 
+  # ---------------------------------------------------------------------------
+  # Worker：独立媒体处理进程（T-04a 基础设施）。
+  #
+  # 重要说明：
+  # - 默认 profile 为 `worker`，`docker compose up` **不会**启动它；
+  #   需显式 `docker compose --profile worker up`。
+  # - **不暴露任何端口**（Worker 不监听网络）。
+  # - 真实 FFmpeg 处理器尚未实现（T-04 BLOCKED）。因此默认
+  #   WORKER_ALLOW_MOCK_PROCESSOR=false，Worker 会拒绝启动而不是用 Mock 冒充转码。
+  # - 临时工作目录使用容器内 tmpfs，与持久化存储卷分离。
+  # ---------------------------------------------------------------------------
+  worker:
+    profiles: ["worker"]
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-opendrama}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-opendrama}
+      RUST_LOG: ${WORKER_RUST_LOG:-info}
+      WORKER_ID: ${WORKER_ID:-worker-1}
+      WORKER_POLL_INTERVAL_MS: ${WORKER_POLL_INTERVAL_MS:-2000}
+      WORKER_MAX_CONCURRENCY: ${WORKER_MAX_CONCURRENCY:-2}
+      WORKER_LEASE_SECONDS: ${WORKER_LEASE_SECONDS:-300}
+      WORKER_TASK_TIMEOUT_SECONDS: ${WORKER_TASK_TIMEOUT_SECONDS:-240}
+      # 临时工作目录（容器内，与持久化卷分离）
+      WORKER_WORK_ROOT: /tmp/opendrama-worker
+      # 产物写入的存储根（复用 mediadata 卷）
+      WORKER_ARTIFACT_ROOT: /app/data
+      # 默认为 false：没有真实处理器时拒绝启动，不用 Mock 冒充
+      WORKER_ALLOW_MOCK_PROCESSOR: ${WORKER_ALLOW_MOCK_PROCESSOR:-false}
+    volumes:
+      # 仅挂载必要的持久化数据卷
+      - mediadata:/app/data
+    # 临时目录使用 tmpfs，避免写入容器可写层
+    tmpfs:
+      - /tmp/opendrama-worker:size=512m,mode=1777
+    networks:
+      - internal
+    # 无 ports —— Worker 不监听任何网络端口
+    # 资源限制（可通过环境变量调整）
+    deploy:
+      resources:
+        limits:
+          cpus: "${WORKER_CPU_LIMIT:-2}"
+          memory: ${WORKER_MEMORY_LIMIT:-1g}
+
 volumes:
   pgdata:
     driver: local

@@ -3,10 +3,15 @@
 **/*.rs.bk
 
 # .NET（bench/loadgen 压测工具的构建产物）
-/bin/
-/obj/
-**/bin/
-**/obj/
+# 注意：只匹配 .NET 项目根目录下的 bin/obj，
+# 不能写成 `**/bin/`，否则会误伤 Rust 的 `src/bin/`（用于存放 bin 目标源码）。
+/bench/loadgen/bin/
+/bench/loadgen/obj/
+bin/
+obj/
+# 例外：Rust 的 src/bin/ 是源代码目录，必须提交
+!**/src/bin/
+!**/src/bin/**
 
 # Node (reserved for future frontend)
 node_modules/
