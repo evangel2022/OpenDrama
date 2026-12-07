@@ -3,7 +3,7 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use opendrama_domain::PaginationError;
+use opendrama_domain::{FileNameError, PaginationError, StorageError};
 use serde::Serialize;
 
 /// 应用层错误。
@@ -13,9 +13,21 @@ pub enum AppError {
     #[error("{0}")]
     BadRequest(String),
 
+    /// 请求体过大。
+    #[error("{0}")]
+    PayloadTooLarge(String),
+
     /// 资源不存在。
     #[error("{0}")]
     NotFound(String),
+
+    /// 操作不被允许（例如对象不归属调用方）。
+    #[error("{0}")]
+    Forbidden(String),
+
+    /// 存储层错误。
+    #[error("storage error")]
+    Storage(#[from] StorageError),
 
     /// 数据库错误。
     #[error("database error")]
@@ -30,6 +42,13 @@ impl From<PaginationError> for AppError {
     fn from(err: PaginationError) -> Self {
         // 分页错误信息是面向调用方的、安全的说明文字。
         AppError::BadRequest(err.to_string())
+    }
+}
+
+impl From<FileNameError> for AppError {
+    fn from(err: FileNameError) -> Self {
+        // 文件名错误同样是安全的说明文字。
+        AppError::BadRequest(format!("invalid filename: {err}"))
     }
 }
 
@@ -54,7 +73,14 @@ impl AppError {
     fn parts(&self) -> (StatusCode, &'static str) {
         match self {
             AppError::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+            AppError::PayloadTooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
             AppError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
+            AppError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
+            AppError::Storage(StorageError::NotFound) => (StatusCode::NOT_FOUND, "not_found"),
+            AppError::Storage(StorageError::AlreadyExists) => {
+                (StatusCode::CONFLICT, "already_exists")
+            }
+            AppError::Storage(_) => (StatusCode::INTERNAL_SERVER_ERROR, "storage_error"),
             AppError::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "database_error"),
             AppError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
         }
@@ -65,8 +91,12 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, code) = self.parts();
 
-        // 数据库内部细节不暴露给调用方，只记录到日志。
+        // 内部细节（数据库/存储/系统路径）不暴露给调用方，只记录到日志。
         let message = match &self {
+            AppError::Storage(err) => {
+                tracing::error!(error = %err, "storage error");
+                "storage operation failed".to_string()
+            }
             AppError::Database(err) => {
                 tracing::error!(error = %err, "database error");
                 "internal database error".to_string()

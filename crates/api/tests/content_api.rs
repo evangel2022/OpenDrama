@@ -16,9 +16,24 @@ use uuid::Uuid;
 
 /// 构造一次请求并解析 JSON 响应体。
 async fn call(pool: &PgPool, method: &str, uri: &str) -> (StatusCode, Value) {
-    let state = AppState::new(pool.clone(), BuildInfo::current());
+    // 内容接口不涉及存储，这里使用一个最小的临时本地存储即可。
+    let storage_dir =
+        std::env::temp_dir().join(format!("od-content-test-{}", Uuid::new_v4().simple()));
+    let local = opendrama_api::storage::LocalStorage::new(&storage_dir)
+        .await
+        .expect("create temp storage");
+    let state = AppState::new(
+        pool.clone(),
+        BuildInfo::current(),
+        opendrama_api::StorageHandle::local(local),
+    );
     let app = router(state);
+    let result = send(app, method, uri).await;
+    let _ = std::fs::remove_dir_all(&storage_dir);
+    result
+}
 
+async fn send(app: axum::Router, method: &str, uri: &str) -> (StatusCode, Value) {
     let req = Request::builder()
         .method(method)
         .uri(uri)

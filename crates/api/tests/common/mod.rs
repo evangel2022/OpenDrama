@@ -1,8 +1,15 @@
 //! 集成测试公共基建。
 //!
-//! 复用 `DATABASE_URL`，每个测试用例创建独立的临时 schema 并执行全部迁移，
-//! 保证测试数据互相隔离且可重复执行。测试结束时通过 `cleanup()` 删除 schema。
+//! - 每个用例使用独立 schema 隔离数据库；
+//! - 每个用例使用独立临时目录隔离本地存储；
+//! - 测试结束清理 schema 与临时目录。
 
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+
+use opendrama_api::storage::LocalStorage;
+use opendrama_api::{router, AppState, BuildInfo, StorageHandle};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Executor, PgPool};
 use uuid::Uuid;
@@ -85,4 +92,47 @@ impl TestDb {
             admin.close().await;
         }
     }
+}
+
+/// 临时存储目录，`Drop` 时删除。
+pub struct TestStorage {
+    pub root: PathBuf,
+}
+
+impl TestStorage {
+    /// 创建一个全新的临时根目录。
+    pub fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("od-test-store-{}", Uuid::new_v4().simple()));
+        Self { root }
+    }
+
+    /// 构造指向该目录的本地存储句柄。
+    pub async fn handle(&self) -> StorageHandle {
+        let local = LocalStorage::new(&self.root)
+            .await
+            .expect("cannot create local storage root");
+        StorageHandle::local(local)
+    }
+}
+
+impl Default for TestStorage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for TestStorage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// 用给定连接池与存储构建应用状态（供测试使用）。
+pub fn test_state(pool: &PgPool, storage: StorageHandle) -> AppState {
+    AppState::new(pool.clone(), BuildInfo::current(), storage)
+}
+
+/// 用默认本地存储构建应用路由（内容类测试使用）。
+pub async fn app_with_local_storage(pool: &PgPool, storage: &TestStorage) -> axum::Router {
+    router(test_state(pool, storage.handle().await))
 }

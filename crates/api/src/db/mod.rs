@@ -1,6 +1,7 @@
 //! 数据库连接、迁移与数据访问。
 
 pub mod content;
+pub mod media;
 
 use std::time::Duration;
 

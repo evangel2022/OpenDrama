@@ -21,8 +21,19 @@ thiserror = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 
+# 上传与存储
+sha2 = { workspace = true }
+hmac = { workspace = true }
+hex = { workspace = true }
+bytes = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+percent-encoding = { workspace = true }
+
 [dev-dependencies]
 sqlx = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
+http-body-util = { workspace = true }
 serde_json = { workspace = true }
+tempfile = "3"

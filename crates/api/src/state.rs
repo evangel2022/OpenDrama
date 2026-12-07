@@ -4,13 +4,16 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 
+use crate::storage::{SharedStore, StoreWriter};
+
 /// 应用共享状态。
 ///
 /// 使用 `Arc` 以便在多个请求间廉价克隆。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppState {
     pool: Arc<PgPool>,
     build_info: Arc<BuildInfo>,
+    store: SharedStore,
 }
 
 /// 构建标识，用于健康检查中的版本信息。
@@ -32,12 +35,22 @@ impl BuildInfo {
     }
 }
 
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppState")
+            .field("build_info", &self.build_info)
+            .field("storage_backend", &self.store.backend())
+            .finish_non_exhaustive()
+    }
+}
+
 impl AppState {
     /// 创建状态。
-    pub fn new(pool: PgPool, build_info: BuildInfo) -> Self {
+    pub fn new(pool: PgPool, build_info: BuildInfo, store: SharedStore) -> Self {
         Self {
             pool: Arc::new(pool),
             build_info: Arc::new(build_info),
+            store,
         }
     }
 
@@ -49,5 +62,23 @@ impl AppState {
     /// 构建信息。
     pub fn build_info(&self) -> &BuildInfo {
         &self.build_info
+    }
+
+    /// 统一存储句柄。
+    pub fn storage(&self) -> &SharedStore {
+        &self.store
+    }
+
+    /// 统一的读/删能力视图。
+    pub fn store(&self) -> &dyn opendrama_domain::ObjectStore {
+        self.store.store()
+    }
+
+    /// 写入能力分发。
+    ///
+    /// `ObjectStore` trait 只暴露读/删能力；写入按后端分发到具体实现，
+    /// 因为本地后端与 S3 后端的写入参数（如是否覆盖）不同。
+    pub fn store_writer(&self) -> StoreWriter<'_> {
+        self.store.writer()
     }
 }

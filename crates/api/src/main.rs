@@ -88,7 +88,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db::run_migrations(&pool).await?;
     tracing::info!("database migrations applied");
 
-    let state = AppState::new(pool, BuildInfo::current());
+    // 媒体存储：根据环境变量选择本地或 S3 兼容后端。
+    let storage_config = opendrama_api::StorageConfig::from_env();
+    let storage = match storage_config.build().await {
+        Ok(handle) => handle,
+        Err(err) => {
+            // 存储配置错误必须在启动阶段暴露，而不是等到第一次上传才失败。
+            tracing::error!(error = %err, "media storage initialization failed");
+            return Err(format!("media storage initialization failed: {err}").into());
+        }
+    };
+    tracing::info!(
+        backend = %storage.backend(),
+        "media storage initialized"
+    );
+
+    let state = AppState::new(pool, BuildInfo::current(), storage);
     let app = router(state);
 
     let port = port_from_env();

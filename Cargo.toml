@@ -10,7 +10,7 @@ license = "Apache-2.0"
 repository = "https://github.com/evangel2022/OpenDrama"
 
 [workspace.dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio",
@@ -29,3 +29,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+
+# 存储与上传所需。以下 crate 均已存在于现有依赖树中，
+# 不会因 T-03 引入新的重度依赖（见 STORAGE-ABSTRACTION-REPORT.md）。
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "tokio"] }
+percent-encoding = "2"

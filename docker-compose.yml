@@ -47,8 +47,21 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-opendrama}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-opendrama}
       PORT: 8080
       RUST_LOG: ${RUST_LOG:-info,tower_http=info}
+      # 媒体存储：容器内固定使用持久化卷路径，避免写入容器可写层。
+      MEDIA_STORAGE_BACKEND: ${MEDIA_STORAGE_BACKEND:-local}
+      MEDIA_STORAGE_ROOT: /app/data/media
+      # S3 配置（可选）。未设置时使用本地存储；凭据只从 .env 注入，不写入镜像。
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_REGION: ${S3_REGION:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-false}
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
+    volumes:
+      # 媒体对象持久化卷：容器重启/重建后已上传文件仍存在。
+      - mediadata:/app/data
     networks:
       - internal
     healthcheck:
@@ -57,10 +70,13 @@ services:
       timeout: 3s
       retries: 10
       start_period: 15s
-    # API 本身不负责视频字节转发，因此不需要额外的存储挂载。
+    # API 不负责视频字节转发；对象由存储卷或 S3 提供，后续由 CDN/反向代理直出。
 
 volumes:
   pgdata:
+    driver: local
+  # 媒体文件持久化卷。
+  mediadata:
     driver: local
 
 networks:
