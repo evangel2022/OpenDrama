@@ -66,6 +66,20 @@ impl TestDb {
             .await
             .expect("cannot connect to isolated schema");
 
+        // PostgreSQL 12（以及更早版本）没有内置 `gen_random_uuid()`；它由
+        // pgcrypto 提供。迁移在隔离 schema 中执行，search_path 看不到装在
+        // public 里的扩展，因此在该 schema 内建一个同名包装函数。
+        // PostgreSQL 13+ 已有内置实现，下面这两句会是无害的 no-op 失败。
+        pool.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
+            .await
+            .ok();
+        pool.execute(
+            "CREATE OR REPLACE FUNCTION gen_random_uuid() RETURNS uuid \
+             AS 'SELECT public.gen_random_uuid()' LANGUAGE sql",
+        )
+        .await
+        .ok();
+
         sqlx::migrate!("../../migrations")
             .run(&pool)
             .await
@@ -128,11 +142,36 @@ impl Drop for TestStorage {
 }
 
 /// 用给定连接池与存储构建应用状态（供测试使用）。
+///
+/// **默认启用认证**（T-06），与生产默认防护一致。
 pub fn test_state(pool: &PgPool, storage: StorageHandle) -> AppState {
-    AppState::new(pool.clone(), BuildInfo::current(), storage)
+    AppState::new(pool.clone(), BuildInfo::current(), storage).with_auth_enabled(true)
+}
+
+/// 构造**未启用认证**的状态（用于验证默认拒绝行为）。
+pub fn test_state_no_auth(pool: &PgPool, storage: StorageHandle) -> AppState {
+    AppState::new(pool.clone(), BuildInfo::current(), storage).with_auth_enabled(false)
 }
 
 /// 用默认本地存储构建应用路由（内容类测试使用）。
 pub async fn app_with_local_storage(pool: &PgPool, storage: &TestStorage) -> axum::Router {
     router(test_state(pool, storage.handle().await))
+}
+
+/// 创建一个测试主体并签发令牌，返回 `(principal_id, token)`。
+pub async fn seed_principal(pool: &PgPool, name: &str) -> (Uuid, String) {
+    let principal = opendrama_api::db::principal::create_principal(pool, name)
+        .await
+        .expect("create principal");
+    let token = format!("odd_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let hash = opendrama_domain::hash_token(&token);
+    opendrama_api::db::principal::issue_token(pool, principal.id, &hash, None)
+        .await
+        .expect("issue token");
+    (principal.id.as_uuid(), token)
+}
+
+/// 构造 `Authorization: Bearer <token>` 头。
+pub fn bearer(token: &str) -> (&'static str, String) {
+    ("authorization", format!("Bearer {token}"))
 }

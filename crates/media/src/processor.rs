@@ -139,6 +139,16 @@ pub trait MediaProcessor: Send + Sync {
     /// 处理器名称（用于日志与诊断）。
     fn name(&self) -> &'static str;
 
+    /// 是否需要 Worker 把源媒体落盘到 `work_dir/input.bin`。
+    ///
+    /// 真实处理器（FFmpeg 等）**必须**返回 `true`：它们需要一个本地文件路径，
+    /// Worker 会据此从 ObjectStore 取回源对象；取不到就判定任务失败。
+    ///
+    /// 默认 `false`，Mock 等不读取真实媒体的实现无需源文件。
+    fn requires_source(&self) -> bool {
+        false
+    }
+
     /// 执行处理。
     async fn process(&self, ctx: &ProcessContext<'_>) -> Result<ProcessingOutcome, ProcessorError>;
 }

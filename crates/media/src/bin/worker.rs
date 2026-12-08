@@ -43,21 +43,75 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(1);
     }
 
-    // 真实 FFmpeg 处理器尚未实现（T-04 BLOCKED）。
-    // 未显式允许 Mock 时，明确拒绝启动，绝不冒充完成转码。
-    if !cfg.allow_mock_processor {
-        tracing::error!(
-            "no real media processor is available: FFmpeg support is not implemented \
-             (T-04 is BLOCKED pending an FFmpeg binary). \
-             Set WORKER_ALLOW_MOCK_PROCESSOR=1 only for pipeline testing."
-        );
-        std::process::exit(2);
+    // ---- 处理器选择（T-04b）----
+    //
+    // 优先级：
+    // 1. 若系统存在 `ffmpeg` 且其构建为 **LGPL**，使用真实 FfmpegProcessor；
+    // 2. 若 ffmpeg 存在但为 **GPL/nonfree**，**拒绝启动**（BLOCKED_LICENSE）；
+    // 3. 若不存在 ffmpeg，仅在显式允许时使用 MockProcessor（仅供管道测试）。
+    //
+    // 注意：`Worker<P, W>` 是泛型的（要求 `P: Sized`），因此这里用枚举
+    // 而不是 `Arc<dyn MediaProcessor>`，两条分支各自以具体类型运行。
+    enum Chosen {
+        Real(opendrama_media::FfmpegProcessor),
+        Mock(MockProcessor),
     }
 
-    tracing::warn!(
-        "MOCK PROCESSOR ENABLED — artifacts will be marked origin=mock and will NEVER \
-         make media READY. This mode is for pipeline testing only."
+    // 从环境变量读取 FFmpeg 配置（路径、编码器、分片时长）。
+    // 非法配置直接拒绝启动，不做静默降级。
+    let ffmpeg_cfg =
+        match opendrama_media::FfmpegConfig::from_env().and_then(|c| c.validate().map(|_| c)) {
+            Ok(c) => c,
+            Err(msg) => {
+                tracing::error!(error = %msg, "invalid FFmpeg configuration");
+                std::process::exit(1);
+            }
+        };
+    tracing::info!(
+        ffmpeg = %ffmpeg_cfg.ffmpeg_path.display(),
+        ffprobe = %ffmpeg_cfg.ffprobe_path.display(),
+        video_codec = %ffmpeg_cfg.video_codec,
+        hls_time = ffmpeg_cfg.hls_time,
+        "FFmpeg configuration loaded"
     );
+
+    let chosen = match ffmpeg_buildconf(&ffmpeg_cfg.ffmpeg_path).await {
+        Some(buildconf) => {
+            let proc = opendrama_media::FfmpegProcessor::new(ffmpeg_cfg, &buildconf);
+            let license = proc.license().clone();
+            if license.is_usable() {
+                tracing::info!(
+                    license = %license.describe(),
+                    "using real FFmpeg processor"
+                );
+                Chosen::Real(proc)
+            } else {
+                // 许可证边界不明确 → 明确阻断，绝不冒充成功
+                tracing::error!(
+                    license = %license.describe(),
+                    "BLOCKED_LICENSE: FFmpeg build is not LGPL-safe; refusing to start. \
+                     Real transcoding will not be performed and no artifacts will be \
+                     produced. Provide an LGPL-built FFmpeg (without --enable-gpl / \
+                     --enable-nonfree / libx264) to enable real processing."
+                );
+                std::process::exit(3);
+            }
+        }
+        None => {
+            if !cfg.allow_mock_processor {
+                tracing::error!(
+                    "no media processor available: ffmpeg not found on PATH. \
+                     Set WORKER_ALLOW_MOCK_PROCESSOR=1 only for pipeline testing."
+                );
+                std::process::exit(2);
+            }
+            tracing::warn!(
+                "MOCK PROCESSOR ENABLED — artifacts will be marked origin=mock and will \
+                 NEVER make media READY. This mode is for pipeline testing only."
+            );
+            Chosen::Mock(MockProcessor::succeeding())
+        }
+    };
 
     let pool = PgPoolOptions::new()
         .max_connections(5)
@@ -77,15 +131,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cancel_signal.cancel();
     });
 
-    let worker = Worker::new(
-        pool,
-        cfg,
-        Arc::new(MockProcessor::succeeding()),
-        writer,
-        cancel,
-    );
+    let stats = match chosen {
+        Chosen::Real(p) => {
+            let worker = Worker::new(pool, cfg, Arc::new(p), writer, cancel);
+            worker.run(None).await
+        }
+        Chosen::Mock(p) => {
+            let worker = Worker::new(pool, cfg, Arc::new(p), writer, cancel);
+            worker.run(None).await
+        }
+    };
 
-    let stats = worker.run(None).await;
     tracing::info!(?stats, "worker exited");
     Ok(())
+}
+
+/// 运行 `ffmpeg -buildconf` 并返回输出；找不到二进制时返回 `None`。
+async fn ffmpeg_buildconf(path: &std::path::Path) -> Option<String> {
+    let output = tokio::process::Command::new(path)
+        .args(["-hide_banner", "-buildconf"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .ok()?;
+
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    Some(text)
 }

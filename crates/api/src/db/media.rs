@@ -35,6 +35,8 @@ pub struct NewMediaAsset<'a> {
     pub checksum: &'a str,
     pub storage_backend: StorageBackend,
     pub upload_status: UploadStatus,
+    /// 归属主体（T-06）。新上传**必须**填写。
+    pub owner_principal_id: Option<Uuid>,
 }
 
 /// 插入一条媒体资产记录。
@@ -44,8 +46,8 @@ pub async fn insert(pool: &PgPool, asset: &NewMediaAsset<'_>) -> AppResult<Media
         r#"
         INSERT INTO media_asset
             (id, object_key, original_filename, content_type, file_size,
-             checksum, storage_backend, upload_status)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             checksum, storage_backend, upload_status, owner_principal_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING id, object_key, original_filename, content_type, file_size,
                   checksum, storage_backend AS "storage_backend: String",
                   upload_status AS "upload_status: String",
@@ -59,6 +61,7 @@ pub async fn insert(pool: &PgPool, asset: &NewMediaAsset<'_>) -> AppResult<Media
         asset.checksum,
         asset.storage_backend.as_str(),
         asset.upload_status.as_str(),
+        asset.owner_principal_id,
     )
     .fetch_one(pool)
     .await?;

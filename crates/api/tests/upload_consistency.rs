@@ -78,12 +78,14 @@ async fn scenario_file_and_db_both_succeed() {
     let storage = TestStorage::new();
     let handle = storage.handle().await;
 
-    let state = AppState::new(db.pool.clone(), BuildInfo::current(), handle);
+    let state = common::test_state(&db.pool, handle);
     let app = router(state);
+    let (_pid, token) = common::seed_principal(&db.pool, "consistency-user").await;
 
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/uploads")
+        .header("authorization", format!("Bearer {token}"))
         .header(
             "content-type",
             format!("multipart/form-data; boundary={BOUNDARY}"),
@@ -123,16 +125,14 @@ async fn scenario_file_write_fails_no_record() {
     std::fs::write(bad_root.join("media"), b"blocker").unwrap();
 
     let local = LocalStorage::new(&bad_root).await.unwrap();
-    let state = AppState::new(
-        db.pool.clone(),
-        BuildInfo::current(),
-        StorageHandle::local(local),
-    );
+    let state = common::test_state(&db.pool, StorageHandle::local(local));
     let app = router(state);
+    let (_pid, token) = common::seed_principal(&db.pool, "consistency-user").await;
 
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/uploads")
+        .header("authorization", format!("Bearer {token}"))
         .header(
             "content-type",
             format!("multipart/form-data; boundary={BOUNDARY}"),
@@ -198,6 +198,7 @@ async fn scenario_db_failure_triggers_compensation() {
         checksum: &"a".repeat(64),
         storage_backend: StorageBackend::Local,
         upload_status: UploadStatus::Completed,
+        owner_principal_id: None,
     };
     let insert_result = media::insert(&db.pool, &failing).await;
     assert!(insert_result.is_err(), "重复主键应导致插入失败");
@@ -228,24 +229,31 @@ async fn scenario_db_unavailable_after_write_is_compensated() {
     let storage = TestStorage::new();
     let local = LocalStorage::new(&storage.root).await.unwrap();
 
-    // 只保留一个指向已关闭连接池的 AppState，模拟"写入后数据库不可用"。
-    let closed_pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&std::env::var("DATABASE_URL").unwrap())
-        .await
-        .expect("connect");
-    closed_pool.close().await;
+    // 先在**可用**的连接池上创建主体并拿到令牌（认证需要查库）。
+    let (_pid, token) = common::seed_principal(&db.pool, "compensation-user").await;
+
+    // 制造"写得进存储、写不进数据库"的场景：
+    // 给 media_asset 加一个必然失败的CHECK约束，使 INSERT 报错。
+    // 这样既保留了原测试语义（数据库失败 → 补偿删除），又不影响认证路径。
+    sqlx::query(
+        "ALTER TABLE media_asset ADD CONSTRAINT force_insert_failure CHECK (file_size < 0)",
+    )
+    .execute(&db.pool)
+    .await
+    .expect("add failing constraint");
 
     let state = AppState::new(
-        closed_pool,
+        db.pool.clone(),
         BuildInfo::current(),
         StorageHandle::local(local.clone()),
-    );
+    )
+    .with_auth_enabled(true);
     let app = router(state);
 
     let req = Request::builder()
         .method("POST")
         .uri("/api/v1/uploads")
+        .header("authorization", format!("Bearer {token}"))
         .header(
             "content-type",
             format!("multipart/form-data; boundary={BOUNDARY}"),
@@ -310,6 +318,7 @@ async fn scenario_duplicate_object_key_rejected_at_database() {
         checksum: &checksum,
         storage_backend: StorageBackend::Local,
         upload_status: UploadStatus::Completed,
+        owner_principal_id: None,
     };
     media::insert(&db.pool, &first).await.expect("first insert");
 
@@ -322,6 +331,7 @@ async fn scenario_duplicate_object_key_rejected_at_database() {
         checksum: &checksum,
         storage_backend: StorageBackend::Local,
         upload_status: UploadStatus::Completed,
+        owner_principal_id: None,
     };
     let result = media::insert(&db.pool, &second).await;
     assert!(result.is_err(), "对象键唯一约束必须阻止重复记录");
@@ -349,6 +359,7 @@ async fn scenario_pending_asset_is_not_completed() {
         checksum: &"c".repeat(64),
         storage_backend: StorageBackend::Local,
         upload_status: UploadStatus::Pending,
+        owner_principal_id: None,
     };
     let asset = media::insert(&db.pool, &pending)
         .await
@@ -381,6 +392,9 @@ async fn scenario_http_reports_pending_status_truthfully() {
     };
     let storage = TestStorage::new();
 
+    // T-06：查询需要认证且要求归属匹配，因此先建立主体并把资产归属给它。
+    let (owner, token) = common::seed_principal(&db.pool, "pending-user").await;
+
     let id = Uuid::new_v4();
     let pending = NewMediaAsset {
         id,
@@ -391,18 +405,17 @@ async fn scenario_http_reports_pending_status_truthfully() {
         checksum: &"d".repeat(64),
         storage_backend: StorageBackend::Local,
         upload_status: UploadStatus::Pending,
+        owner_principal_id: Some(owner),
     };
     media::insert(&db.pool, &pending).await.unwrap();
 
-    let state = AppState::new(
-        db.pool.clone(),
-        BuildInfo::current(),
-        storage.handle().await,
-    );
+    let state = common::test_state(&db.pool, storage.handle().await);
     let app = router(state);
+    // 复用上面创建资产时绑定的 owner/token
     let req = Request::builder()
         .method("GET")
         .uri(format!("/api/v1/uploads/{id}"))
+        .header("authorization", format!("Bearer {token}"))
         .body(Body::empty())
         .expect("request");
     let resp = app.oneshot(req).await.unwrap();
@@ -438,6 +451,7 @@ async fn status_transition_and_deletion_helpers_work() {
         checksum: &"e".repeat(64),
         storage_backend: StorageBackend::Local,
         upload_status: UploadStatus::Pending,
+        owner_principal_id: None,
     };
     media::insert(&db.pool, &asset).await.unwrap();
 
@@ -470,6 +484,7 @@ async fn find_by_object_key_verifies_ownership() {
         checksum: &"f".repeat(64),
         storage_backend: StorageBackend::Local,
         upload_status: UploadStatus::Completed,
+        owner_principal_id: None,
     };
     media::insert(&db.pool, &asset).await.unwrap();
 

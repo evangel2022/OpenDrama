@@ -14,6 +14,10 @@ pub struct AppState {
     pool: Arc<PgPool>,
     build_info: Arc<BuildInfo>,
     store: SharedStore,
+    /// 是否已配置认证。
+    ///
+    /// **默认拒绝原则：** 未配置认证时，受保护操作返回 503 而不是放行。
+    auth_enabled: bool,
 }
 
 /// 构建标识，用于健康检查中的版本信息。
@@ -40,6 +44,7 @@ impl std::fmt::Debug for AppState {
         f.debug_struct("AppState")
             .field("build_info", &self.build_info)
             .field("storage_backend", &self.store.backend())
+            .field("auth_enabled", &self.auth_enabled)
             .finish_non_exhaustive()
     }
 }
@@ -51,7 +56,19 @@ impl AppState {
             pool: Arc::new(pool),
             build_info: Arc::new(build_info),
             store,
+            auth_enabled: false,
         }
+    }
+
+    /// 设置认证是否启用。
+    pub fn with_auth_enabled(mut self, enabled: bool) -> Self {
+        self.auth_enabled = enabled;
+        self
+    }
+
+    /// 认证是否启用。
+    pub fn auth_enabled(&self) -> bool {
+        self.auth_enabled
     }
 
     /// 数据库连接池。

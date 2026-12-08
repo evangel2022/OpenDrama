@@ -9,13 +9,18 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{TestDb, TestStorage};
 use http_body_util::BodyExt;
-use opendrama_api::{router, AppState, BuildInfo, StorageHandle};
+use opendrama_api::{router, StorageHandle};
 use serde_json::Value;
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
 const BOUNDARY: &str = "----opendrama-test-boundary";
+
+/// 每个测试使用**独立 schema**，因此主体也必须按测试创建（不能跨测试缓存）。
+async fn test_principal(pool: &PgPool) -> (uuid::Uuid, String) {
+    common::seed_principal(pool, "t03-test-user").await
+}
 
 /// 构造 multipart 表单体。
 fn multipart_body(filename: &str, content_type: Option<&str>, data: &[u8]) -> Vec<u8> {
@@ -34,7 +39,7 @@ fn multipart_body(filename: &str, content_type: Option<&str>, data: &[u8]) -> Ve
     body
 }
 
-/// 发送 multipart 上传请求。
+/// 发送 multipart 上传请求（自动创建并绑定一个测试主体）。
 async fn upload_with(
     pool: &PgPool,
     storage: StorageHandle,
@@ -42,27 +47,45 @@ async fn upload_with(
     content_type: Option<&str>,
     data: &[u8],
 ) -> (StatusCode, Value) {
-    let state = AppState::new(pool.clone(), BuildInfo::current(), storage);
-    let app = router(state);
-    send_upload(app, filename, content_type, data).await
+    let (_token, status_json) = upload_with_auth(pool, storage, filename, content_type, data).await;
+    status_json
 }
 
-async fn send_upload(
+/// 发送 multipart 上传请求，并返回**发起上传的主体令牌**。
+async fn upload_with_auth(
+    pool: &PgPool,
+    storage: StorageHandle,
+    filename: &str,
+    content_type: Option<&str>,
+    data: &[u8],
+) -> (String, (StatusCode, Value)) {
+    let state = common::test_state(pool, storage);
+    let app = router(state);
+    let (_pid, token) = test_principal(pool).await;
+    let resp = send_upload_authed(app, filename, content_type, data, Some(&token)).await;
+    (token, resp)
+}
+
+/// 发送 multipart 上传请求，可选携带 bearer 令牌。
+async fn send_upload_authed(
     app: axum::Router,
     filename: &str,
     content_type: Option<&str>,
     data: &[u8],
+    token: Option<&str>,
 ) -> (StatusCode, Value) {
     let body = multipart_body(filename, content_type, data);
-    let req = Request::builder()
+    let mut builder = Request::builder()
         .method("POST")
         .uri("/api/v1/uploads")
         .header(
             "content-type",
             format!("multipart/form-data; boundary={BOUNDARY}"),
-        )
-        .body(Body::from(body))
-        .expect("valid request");
+        );
+    if let Some(t) = token {
+        builder = builder.header("authorization", format!("Bearer {t}"));
+    }
+    let req = builder.body(Body::from(body)).expect("valid request");
 
     read_response(app, req).await
 }
@@ -86,11 +109,23 @@ async fn read_response(app: axum::Router, req: Request<Body>) -> (StatusCode, Va
 
 /// GET 请求辅助。
 async fn get_json(pool: &PgPool, storage: StorageHandle, uri: &str) -> (StatusCode, Value) {
-    let state = AppState::new(pool.clone(), BuildInfo::current(), storage);
+    let (_pid, token) = test_principal(pool).await;
+    get_json_as(pool, storage, uri, &token).await
+}
+
+/// GET 请求辅助（指定令牌）。
+async fn get_json_as(
+    pool: &PgPool,
+    storage: StorageHandle,
+    uri: &str,
+    token: &str,
+) -> (StatusCode, Value) {
+    let state = common::test_state(pool, storage);
     let app = router(state);
     let req = Request::builder()
         .method("GET")
         .uri(uri)
+        .header("authorization", format!("Bearer {token}"))
         .body(Body::empty())
         .expect("valid request");
     read_response(app, req).await
@@ -416,12 +451,9 @@ async fn missing_file_part_is_rejected() {
         return;
     };
     let storage = TestStorage::new();
-    let state = AppState::new(
-        db.pool.clone(),
-        BuildInfo::current(),
-        storage.handle().await,
-    );
+    let state = common::test_state(&db.pool, storage.handle().await);
     let app = router(state);
+    let (_pid, token) = test_principal(&db.pool).await;
 
     // 只有其他字段，没有 file
     let body = format!(
@@ -434,6 +466,7 @@ async fn missing_file_part_is_rejected() {
             "content-type",
             format!("multipart/form-data; boundary={BOUNDARY}"),
         )
+        .header("authorization", format!("Bearer {token}"))
         .body(Body::from(body))
         .expect("request");
 
@@ -488,7 +521,7 @@ async fn get_asset_returns_metadata() {
     let storage = TestStorage::new();
     let data = fake_mp4(32);
 
-    let (_, created) = upload_with(
+    let (token, (_status_up, created)) = upload_with_auth(
         &db.pool,
         storage.handle().await,
         "drama.mp4",
@@ -498,10 +531,12 @@ async fn get_asset_returns_metadata() {
     .await;
     let id = created["item"]["id"].as_str().unwrap().to_string();
 
-    let (status, json) = get_json(
+    // 用**发起上传的同一主体**查询
+    let (status, json) = get_json_as(
         &db.pool,
         storage.handle().await,
         &format!("/api/v1/uploads/{id}"),
+        &token,
     )
     .await;
 

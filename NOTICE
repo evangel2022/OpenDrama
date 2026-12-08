@@ -1,0 +1,146 @@
+OpenDrama Engine
+Copyright 2026 The OpenDrama Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+NOTICE — Third-Party Components
+================================================================================
+
+This distribution includes or depends on third-party software. The following
+notices are provided as required by their respective licenses.
+
+--------------------------------------------------------------------------------
+1. FFmpeg (LGPL v2.1 or later) — RUNTIME DEPENDENCY
+--------------------------------------------------------------------------------
+
+This software uses libraries from the FFmpeg project under the LGPLv2.1.
+
+  Project:      FFmpeg
+  Website:      https://ffmpeg.org
+  License:      GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
+  Used for:     HLS transcoding and media probing (the `opendrama-worker` binary)
+
+IMPORTANT — this project does NOT vendor or redistribute FFmpeg binaries.
+FFmpeg must be obtained and installed separately by the operator.
+
+REQUIRED FFmpeg BUILD FLAGS (non-negotiable):
+
+    --disable-gpl
+    --disable-nonfree
+
+A build that enables `--enable-gpl` or `--enable-nonfree` CANNOT be used with
+this software: the worker refuses to start (exit code 3) because such a binary
+would impose GPL or non-redistributable terms on the combined work.
+
+`h264_nvenc` (NVIDIA hardware encoding) is available in LGPL builds and requires
+only the MIT-licensed nv-codec-headers at build time and the NVIDIA driver at
+runtime (a system library). See docs/FFMPEG_RUNTIME.md for details.
+
+LGPL COMPLIANCE OBLIGATIONS FOR DISTRIBUTORS:
+
+If you redistribute a binary of this software together with an FFmpeg build,
+you must satisfy the LGPL for that FFmpeg build. The full checklist is in
+docs/FFMPEG_RUNTIME.md §6. Key items:
+
+  1. Compile FFmpeg WITHOUT --enable-gpl and WITHOUT --enable-nonfree.
+  2. Link FFmpeg dynamically.
+  3. Distribute the FFmpeg source code that corresponds exactly to the binaries.
+  4. Document the exact configure line used.
+  5. Host the FFmpeg source on the same server as your binary.
+  6. State prominently on your download page that the software uses FFmpeg
+     under the LGPLv2.1 and where its source can be obtained.
+  7. State the same in your program's "about" box and in your EULA.
+  8. Do NOT claim ownership of FFmpeg in your EULA.
+  9. Do NOT prohibit reverse engineering in your EULA.
+
+CURRENT STATUS IN THIS REPOSITORY: the FFmpeg build used during development is
+STATICALLY linked and is for verification only. It is NOT a distributable
+artifact. Distributors must produce a dynamically-linked build per the items above.
+
+--------------------------------------------------------------------------------
+2. H.264 PATENT LICENSING — COMMERCIAL USE WARNING
+--------------------------------------------------------------------------------
+
+  THIS IS NOT A SOFTWARE LICENSE ISSUE AND IS NOT RESOLVED BY LGPL COMPLIANCE.
+
+  Encoding video as H.264 may require a patent license from the relevant patent
+  licensing body (historically MPEG LA / Via LA) for commercial distribution in
+  jurisdictions where such patents are enforceable.
+
+  The FFmpeg project states explicitly that it does not grant patent rights:
+
+    "Are you using FFmpeg in a commercial software product? ... There have been
+     cases where companies have used FFmpeg in their products. These companies
+     found out that once you start trying to make money from patented
+     technologies, the owners of the patents will come after their licensing
+     fees."
+
+    — https://ffmpeg.org/legal.html
+
+  Enabling hardware encoding via `h264_nvenc` does NOT by itself establish a
+  patent license. Consult your own legal counsel, and confirm with NVIDIA whether
+  their NVENC licensing covers H.264 encoding in your distribution model.
+
+  See docs/FFMPEG_RUNTIME.md §7 for the open action items.
+
+--------------------------------------------------------------------------------
+3. Rust crates (via crates.io)
+--------------------------------------------------------------------------------
+
+This software is written in Rust and depends on open-source crates from
+crates.io. Their licenses are recorded by the Rust toolchain and are compatible
+with Apache-2.0 (predominantly MIT, Apache-2.0, and dual MIT/Apache-2.0).
+
+The complete dependency graph with versions is pinned in Cargo.lock.
+
+To regenerate a license report for your own distribution:
+
+    cargo install cargo-license
+    cargo license --avoid-build-deps --avoid-dev-deps
+
+Major direct dependencies and their licenses:
+
+    axum              MIT
+    tokio             MIT
+    sqlx              MIT OR Apache-2.0
+    serde/serde_json  MIT OR Apache-2.0
+    tracing           MIT
+    tower-http        MIT
+    chrono            MIT OR Apache-2.0
+    uuid              Apache-2.0 OR MIT
+    thiserror         MIT OR Apache-2.0
+    sha2              MIT OR Apache-2.0
+    hmac              MIT OR Apache-2.0
+    hex               MIT OR Apache-2.0
+    hyper             MIT
+    percent-encoding  MIT OR Apache-2.0
+    async-trait       MIT OR Apache-2.0
+    tokio-util        MIT
+
+--------------------------------------------------------------------------------
+4. Runtime platform components
+--------------------------------------------------------------------------------
+
+  PostgreSQL   — PostgreSQL License (permissive, BSD-like)
+  NVIDIA driver / NVENC runtime — proprietary NVIDIA software; governed by the
+                 NVIDIA driver license. Not redistributed with this project.
+
+--------------------------------------------------------------------------------
+5. VERIFICATION STATUS
+--------------------------------------------------------------------------------
+
+  Verified in this repository:
+    - LICENSE is Apache-2.0 and covers all first-party code.
+    - No secrets, tokens, or personal machine information are committed
+      (.env is git-ignored).
+    - FFmpeg usage requires LGPL build flags; enforced at worker startup.
+    - H.264 patent exposure is documented above and NOT resolved.
+
+  NOT verified (see OD-RELEASE-001 final report):
+    - Automated full dependency license scan (cargo-license not available in the
+      build environment; dependency list above is from Cargo.toml review).
+    - LGPL dynamic-linking compliance (current build is static, verification-only).
+    - Any granted patent license from NVIDIA or a patent pool.
+
+================================================================================

@@ -225,6 +225,69 @@ impl S3Storage {
         (auth, amz_date)
     }
 
+    /// 生成 **S3 预签名 GET URL**（SigV4 query-string 签名）。
+    ///
+    /// 与 header 签名不同，query-string 签名把签名信息放入 URL，
+    /// 因此任何持有该 URL 的一方都能在有效期内直接下载——这正是「CDN/对象存储直出」
+    /// 所需的短期授权方式，API 不参与字节传输。
+    ///
+    /// 返回 `None` 表示对象键不合法。
+    pub fn presigned_get_url(&self, object_key: &str, ttl: std::time::Duration) -> Option<String> {
+        let key = ObjectKey::parse(object_key).ok()?;
+        let path = self.object_path(&key);
+        let host = self.host_header();
+        let (amz_date, date_stamp) = format_dates(SystemTime::now());
+        let expires = ttl.as_secs().clamp(1, 604_800); // ≤ 7 天
+
+        let scope = format!("{date_stamp}/{}/s3/aws4_request", self.config.region);
+
+        // 规范化查询串（按 key 字典序）
+        let query = format!(
+            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={}&X-Amz-Date={amz_date}&X-Amz-Expires={expires}&X-Amz-SignedHeaders=host",
+            uri_encode_query(&format!("{}/{scope}", self.config.access_key))
+        );
+
+        let canonical_headers = format!("host:{host}\n");
+        let signed_headers = "host";
+        let payload_hash = "UNSIGNED-PAYLOAD";
+
+        let canonical_request = format!(
+            "GET\n{}\n{}\n{}\n{}\n{}",
+            uri_encode_path(&path),
+            query,
+            canonical_headers,
+            signed_headers,
+            payload_hash
+        );
+
+        let string_to_sign = format!(
+            "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
+            hex_lower(&sha256(canonical_request.as_bytes()))
+        );
+
+        let k_date = hmac_sha256(
+            format!("AWS4{}", self.config.secret_key).as_bytes(),
+            date_stamp.as_bytes(),
+        );
+        let k_region = hmac_sha256(&k_date, self.config.region.as_bytes());
+        let k_service = hmac_sha256(&k_region, b"s3");
+        let k_signing = hmac_sha256(&k_service, b"aws4_request");
+        let signature = hex_lower(&hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+
+        Some(format!(
+            "{}//{}{}?{}&X-Amz-Signature={}",
+            match self.scheme.as_str() {
+                "https" => "https:",
+                _ => "http:",
+            },
+            self.host,
+            // virtual-hosted 模式下桶名在 Host 中，路径不含桶
+            self.object_path(&key),
+            query,
+            signature
+        ))
+    }
+
     /// 发起一次已签名请求。
     async fn send(
         &self,
@@ -343,6 +406,19 @@ fn uri_encode_path(path: &str) -> String {
     out
 }
 
+/// 对查询串参数做 SigV4 要求的百分号编码（`/` 也编码）。
+fn uri_encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
 /// 返回 (YYYYMMDDTHHMMSSZ, YYYYMMDD)。
 fn format_dates(now: SystemTime) -> (String, String) {
     let secs = now

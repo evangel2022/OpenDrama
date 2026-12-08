@@ -25,6 +25,10 @@ pub enum AppError {
     #[error("{0}")]
     Forbidden(String),
 
+    /// 播放授权被拒绝（T-05）。第一个字段为 HTTP 状态码。
+    #[error("{1}")]
+    PlaybackDenied(StatusCode, String),
+
     /// 存储层错误。
     #[error("storage error")]
     Storage(#[from] StorageError),
@@ -76,6 +80,7 @@ impl AppError {
             AppError::PayloadTooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
             AppError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             AppError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
+            AppError::PlaybackDenied(s, _) => (*s, "playback_denied"),
             AppError::Storage(StorageError::NotFound) => (StatusCode::NOT_FOUND, "not_found"),
             AppError::Storage(StorageError::AlreadyExists) => {
                 (StatusCode::CONFLICT, "already_exists")
@@ -146,5 +151,16 @@ mod tests {
         let (status, code) = err.parts();
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(code, "database_error");
+    }
+
+    #[test]
+    fn playback_denied_keeps_status() {
+        let err = AppError::PlaybackDenied(StatusCode::UNAUTHORIZED, "bad token".into());
+        let (status, code) = err.parts();
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(code, "playback_denied");
+
+        let err2 = AppError::PlaybackDenied(StatusCode::FORBIDDEN, "out of scope".into());
+        assert_eq!(err2.parts().0, StatusCode::FORBIDDEN);
     }
 }

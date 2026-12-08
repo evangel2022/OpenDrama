@@ -56,6 +56,19 @@ impl TestDb {
             .await
             .expect("connect to schema");
 
+        // PostgreSQL 12 没有内置 gen_random_uuid()；扩展在 public 而迁移在
+        // 隔离 schema 中执行，search_path 看不到它，故在本 schema 内建包装函数。
+        // 在 PostgreSQL 13+ 上这两句是无害的 no-op。
+        pool.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
+            .await
+            .ok();
+        pool.execute(
+            "CREATE OR REPLACE FUNCTION gen_random_uuid() RETURNS uuid \
+             AS 'SELECT public.gen_random_uuid()' LANGUAGE sql",
+        )
+        .await
+        .ok();
+
         sqlx::migrate!("../../migrations")
             .run(&pool)
             .await

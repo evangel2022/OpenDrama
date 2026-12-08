@@ -12,6 +12,7 @@
 pub mod artifact_repo;
 pub mod claim;
 pub mod config;
+pub mod ffmpeg;
 pub mod mock;
 pub mod processor;
 pub mod task_repo;
@@ -23,6 +24,10 @@ pub use claim::{
     PendingArtifact,
 };
 pub use config::WorkerConfig;
+pub use ffmpeg::{
+    classify_buildconf, parse_probe_json, validate_hls, BuildLicense, FfmpegConfig,
+    FfmpegProcessor, HlsValidation, MediaProbe,
+};
 pub use mock::{MockBehavior, MockProcessor, MOCK_MARKER};
 pub use processor::{
     scratch_dir, MediaProcessor, ProcessContext, ProcessingOutcome, ProcessorError,

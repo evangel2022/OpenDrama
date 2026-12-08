@@ -11,7 +11,7 @@ repository = "https://github.com/evangel2022/OpenDrama"
 
 [workspace.dependencies]
 axum = { version = "0.8", features = ["multipart"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "process", "fs", "time", "io-util"] }
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-ring",

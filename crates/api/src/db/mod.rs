@@ -3,6 +3,8 @@
 pub mod artifact;
 pub mod content;
 pub mod media;
+pub mod playback;
+pub mod principal;
 
 use std::time::Duration;
 

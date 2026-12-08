@@ -103,7 +103,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "media storage initialized"
     );
 
-    let state = AppState::new(pool, BuildInfo::current(), storage);
+    // 认证开关：**默认启用**（安全默认）。
+    //
+    // 受保护路由（上传、上传查询、播放授权）要求 `Authorization: Bearer <token>`。
+    // 若认证未启用，这些路由会统一返回 503 `auth_not_configured` 而不是放行——
+    // 但在 Community 0.1.0 中它们本就应当可用，因此默认开启。
+    //
+    // 只有在明确设置了 `AUTH_ENABLED=false`（例如本地调试）时才关闭；
+    // 关闭后受保护操作一律被拒绝，绝不会变成匿名可访问。
+    let auth_enabled = match std::env::var("AUTH_ENABLED") {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "false" | "0" | "no" | "off" => {
+                tracing::warn!(
+                    "AUTH_ENABLED=false: protected endpoints will reject all requests (503)"
+                );
+                false
+            }
+            _ => true,
+        },
+        Err(_) => true,
+    };
+    tracing::info!(auth_enabled, "authentication configuration loaded");
+
+    let state = AppState::new(pool, BuildInfo::current(), storage).with_auth_enabled(auth_enabled);
     let app = router(state);
 
     let port = port_from_env();

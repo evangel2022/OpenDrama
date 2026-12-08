@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{TestDb, TestStorage};
 use http_body_util::BodyExt;
-use opendrama_api::{router, AppState, BuildInfo};
+use opendrama_api::router;
 use opendrama_domain::{ArtifactKind, ArtifactOrigin, ObjectKey, TaskFailure};
 use opendrama_media::{
     claim_task, commit_task_with_artifacts, create_hls_task, fail_task, PendingArtifact,
@@ -19,17 +19,23 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 async fn get_json(db: &TestDb, storage: &TestStorage, uri: &str) -> (StatusCode, Value) {
-    let state = AppState::new(
-        db.pool.clone(),
-        BuildInfo::current(),
-        storage.handle().await,
-    );
+    get_json_as(db, storage, uri, None).await
+}
+
+/// GET 请求辅助（可携带令牌）。
+async fn get_json_as(
+    db: &TestDb,
+    storage: &TestStorage,
+    uri: &str,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let state = common::test_state(&db.pool, storage.handle().await);
     let app = router(state);
-    let req = Request::builder()
-        .method("GET")
-        .uri(uri)
-        .body(Body::empty())
-        .expect("request");
+    let mut builder = Request::builder().method("GET").uri(uri);
+    if let Some(t) = token {
+        builder = builder.header("authorization", format!("Bearer {t}"));
+    }
+    let req = builder.body(Body::empty()).expect("request");
     let resp = app.oneshot(req).await.expect("respond");
     let status = resp.status();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
@@ -41,21 +47,30 @@ async fn get_json(db: &TestDb, storage: &TestStorage, uri: &str) -> (StatusCode,
     (status, json)
 }
 
+/// 创建媒体资产，返回 `(asset_id, owner_token)`。
+///
+/// T-06 之后，查询接口需要认证且要求归属匹配，因此测试必须同时拿到令牌。
 async fn seed_asset(pool: &PgPool) -> Uuid {
+    seed_asset_owned(pool).await.0
+}
+
+async fn seed_asset_owned(pool: &PgPool) -> (Uuid, String) {
+    let (owner, token) = common::seed_principal(pool, "media-api-test-user").await;
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO media_asset
                (id, object_key, original_filename, content_type, file_size, checksum,
-                storage_backend, upload_status)
-           VALUES ($1, $2, 'a.mp4', 'video/mp4', 1000, $3, 'local', 'completed')"#,
+                storage_backend, upload_status, owner_principal_id)
+           VALUES ($1, $2, 'a.mp4', 'video/mp4', 1000, $3, 'local', 'completed', $4)"#,
     )
     .bind(id)
     .bind(format!("media/2026/12/{}", Uuid::new_v4().simple()))
     .bind("a".repeat(64))
+    .bind(owner)
     .execute(pool)
     .await
     .expect("seed");
-    id
+    (id, token)
 }
 
 fn artifact(name: &str, kind: ArtifactKind) -> PendingArtifact {
@@ -326,12 +341,22 @@ async fn upload_endpoint_still_works() {
         return;
     };
     let storage = TestStorage::new();
-    let asset = seed_asset(&db.pool).await;
+    let (asset, token) = seed_asset_owned(&db.pool).await;
 
-    // GET /api/v1/uploads/{id} 仍然可用（未回归）
-    let (status, json) = get_json(&db, &storage, &format!("/api/v1/uploads/{asset}")).await;
+    // GET /api/v1/uploads/{id} 仍然可用（未回归）——需以归属主体身份查询
+    let (status, json) = get_json_as(
+        &db,
+        &storage,
+        &format!("/api/v1/uploads/{asset}"),
+        Some(&token),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["item"]["id"], asset.to_string());
+
+    // 且未认证访问必须被拒绝（T-06 强制）
+    let (anon_status, _) = get_json(&db, &storage, &format!("/api/v1/uploads/{asset}")).await;
+    assert_eq!(anon_status, StatusCode::UNAUTHORIZED);
 
     db.cleanup().await;
 }

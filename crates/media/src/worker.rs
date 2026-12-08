@@ -255,6 +255,23 @@ where
         file_size: claimed.source_file_size,
     };
 
+    // Materialise the source media into the isolated work directory.
+    //
+    // Only processors that actually read the media need this (real FFmpeg).
+    // The media lives in the ObjectStore, so we pull it through the storage
+    // abstraction (never a raw host path) and write exactly one file:
+    // `<work_dir>/input.bin`. The key came from the database and was already
+    // validated as an `ObjectKey`, so no client input reaches the filesystem.
+    if processor.requires_source() {
+        if let Err(reason) = materialize_source(&writer, &src, &work_dir).await {
+            warn!(task_id = %task_id, reason, "cannot materialise source media");
+            let f = TaskFailure::new("source_unavailable", reason);
+            let _ = fail_task(&pool, task_id, &worker_id, &f).await;
+            let _ = tokio::fs::remove_dir_all(&work_dir).await;
+            return TaskOutcome::Failed;
+        }
+    }
+
     let ctx = ProcessContext {
         source: &src,
         work_dir: &work_dir,
@@ -371,6 +388,53 @@ async fn compensate<W: ArtifactWriter + ?Sized>(writer: &Arc<W>, pending: &[Pend
         }
     }
 }
+
+/// Copy the source media from the ObjectStore into `<work_dir>/input.bin`.
+///
+/// Rules:
+/// - the object key comes from the database, not from the caller;
+/// - only the fixed name `input.bin` is ever created;
+/// - a size mismatch against the recorded `file_size` is treated as corruption;
+/// - an empty object is rejected (FFmpeg cannot probe it).
+async fn materialize_source<W: ArtifactWriter + ?Sized>(
+    writer: &Arc<W>,
+    src: &SourceMedia,
+    work_dir: &std::path::Path,
+) -> Result<(), String> {
+    use opendrama_domain::ObjectKey;
+
+    let key = ObjectKey::parse(&src.object_key)
+        .map_err(|_| "source object key is not a valid ObjectKey".to_string())?;
+
+    let data = writer
+        .get(&key)
+        .await
+        .map_err(|e| format!("cannot read source media from object store: {e}"))?;
+
+    if data.is_empty() {
+        return Err("source media object is empty".to_string());
+    }
+    if src.file_size > 0 && data.len() as i64 != src.file_size {
+        return Err(format!(
+            "source media size mismatch: recorded {} bytes, fetched {} bytes",
+            src.file_size,
+            data.len()
+        ));
+    }
+
+    let path = work_dir.join(SOURCE_FILE_NAME);
+    tokio::fs::write(&path, &data)
+        .await
+        .map_err(|e| format!("cannot write source into work directory: {e}"))?;
+
+    Ok(())
+}
+
+/// Name of the materialised source file inside the isolated work directory.
+///
+/// Processors read exactly this path; nothing else in the work directory is
+/// treated as input.
+pub const SOURCE_FILE_NAME: &str = "input.bin";
 
 /// 默认轮询间隔常量。
 pub const DEFAULT_POLL: Duration = Duration::from_secs(2);

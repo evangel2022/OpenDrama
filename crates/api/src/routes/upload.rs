@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::db::media::{self, NewMediaAsset};
 use crate::error::{AppError, AppResult};
+use crate::extract::auth::{owns_asset, RequireAuth};
 use crate::state::AppState;
 use crate::storage::sha256_hex;
 
@@ -19,6 +20,12 @@ use axum::Router;
 
 /// 单文件上传大小上限：256 MiB。
 pub const MAX_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
+
+/// 上传后自动创建的 HLS 转码任务的最大尝试次数。
+///
+/// 与 Worker 的默认 `max_attempts` 保持一致；失败达上限后任务进入 `failed`，
+/// 不会无限重试。
+pub const DEFAULT_MAX_ATTEMPTS: i32 = 3;
 
 /// multipart 请求体上限（略大于文件上限，容纳表单开销）。
 pub const MAX_REQUEST_BYTES: usize = MAX_UPLOAD_BYTES + 1024 * 1024;
@@ -101,6 +108,7 @@ pub fn router() -> Router<AppState> {
 ///    因此**不会把未完成对象显示为成功**。
 pub async fn upload(
     State(state): State<AppState>,
+    RequireAuth(principal): RequireAuth,
     headers: HeaderMap,
     multipart: Multipart,
 ) -> AppResult<Json<UploadResponse>> {
@@ -160,6 +168,8 @@ pub async fn upload(
         checksum: &checksum,
         storage_backend: backend,
         upload_status: UploadStatus::Completed,
+        // T-06：新上传必须记录归属主体
+        owner_principal_id: Some(principal.id.as_uuid()),
     };
 
     match media::insert(state.pool(), &new_asset).await {
@@ -174,6 +184,32 @@ pub async fn upload(
                     .unwrap_or("-"),
                 "media uploaded"
             );
+
+            // 上传成功后自动创建 HLS 转码任务，让 Worker 能接手处理。
+            //
+            // 这是「上传 → 转码 → READY」闭环的入口。任务创建失败**不回滚上传**：
+            // 资产已经落库且对象已写入，只是暂时没有处理任务，调用方仍可通过
+            // `/api/v1/media/{id}/processing` 观察状态。此处只记录错误。
+            match opendrama_media::create_hls_task(state.pool(), asset.id, DEFAULT_MAX_ATTEMPTS)
+                .await
+            {
+                Ok((task, created)) => {
+                    tracing::info!(
+                        asset_id = %asset.id,
+                        task_id = %task.id,
+                        created,
+                        "hls task scheduled"
+                    );
+                }
+                Err(err) => {
+                    tracing::error!(
+                        asset_id = %asset.id,
+                        error = %err,
+                        "failed to schedule hls task; asset uploaded but not queued"
+                    );
+                }
+            }
+
             Ok(Json(UploadResponse {
                 item: MediaAssetView::from(asset),
             }))
@@ -195,8 +231,11 @@ pub async fn upload(
 }
 
 /// `GET /api/v1/uploads/{id}`
+///
+/// **需要认证**：只能查询自己拥有的上传记录（T-06）。
 pub async fn get_asset(
     State(state): State<AppState>,
+    RequireAuth(principal): RequireAuth,
     Path(id): Path<String>,
 ) -> AppResult<Json<AssetResponse>> {
     let id = Uuid::parse_str(&id).map_err(|_| {
@@ -206,6 +245,14 @@ pub async fn get_asset(
     let asset = media::find_by_id(state.pool(), id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("media asset {id} not found")))?;
+
+    // 归属校验：不得访问他人上传记录
+    let owner = crate::db::principal::asset_owner(state.pool(), id).await?;
+    if !owns_asset(principal.id, owner) {
+        return Err(AppError::Forbidden(
+            "you do not own this upload record".into(),
+        ));
+    }
 
     Ok(Json(AssetResponse {
         item: MediaAssetView::from(asset),
